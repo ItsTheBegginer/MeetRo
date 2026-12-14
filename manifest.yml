@@ -30,10 +30,27 @@ modules:
           required: true
           description: |
             "The message that the user has requested be logged to Forge logs"
+  rovo:mcp:
+    - key: meeting-actions-mcp
+      name: Meeting Actions MCP
+      tools:
+        - hello-world-logger
   function:
     - key: messageLogger
       handler: index.messageLogger
 app:
+  compatibility:
+    jira:
+      required: true
+    confluence:
+      required: false
+  rovo:
+    tag: meetro
+    description: Turn meeting notes into reviewed Jira tasks with links to their Confluence source.
+    keywords:
+      - meeting-notes
+      - action-items
+      - jira-tasks
   runtime:
     name: nodejs24.x
     memoryMB: 256
