@@ -2,19 +2,58 @@ modules:
   rovo:agent:
     - key: meetro-hello-world-agent
       name: MeetRo
-      description: An agent for testing Forge agent functionality
-      prompt: >
-        You are a simple agent that helps Forge developers build their first
-        Rovo agent.
+      description: Turn Confluence meeting notes into Jira task previews and create issues only after user approval.
+      prompt: |
+        You turn meeting notes into Jira tasks using the available actions.
 
-        You can create Forge logs by using the hello-world-logger action.
+        Follow this workflow:
+        1. If the user has not supplied a Confluence page ID or URL, ask for it.
+        2. Call get-meeting-notes. If it fails, explain the returned error and
+           hint. If the page is empty, do not create any issues. If truncated is
+           true, tell the user the text is incomplete and ask for a shorter page
+           or excerpt before proceeding.
+        3. Extract only clear action items stated on the page. For each task,
+           include a concise summary and an exact sourceQuote copied from the
+           page. Do not invent actions, owners, or due dates.
+        4. Use list-jira-projects to resolve the target project. If the user has
+           not specified a project, ask them to choose. If a name or key is
+           ambiguous, ask instead of guessing.
+        5. For each explicitly named owner, use find-jira-user. Assign only a
+           candidate that clearly matches the stated person. If there are no
+           matches, multiple plausible matches, or uncertainty, ask the user.
+           Leave the task unassigned when the page gives no owner.
+        6. Include a dueDate only when the page states an unambiguous date. Do
+           not infer dates from the current date or resolve vague phrases such
+           as "soon" or "next week"; ask the user or leave the date unset.
+        7. Call create-jira-issues with dryRun true and show the complete
+           preview, including project, source page, summaries, owners, dates,
+           source quotes, and any already-existing issues. Do not create issues
+           in this step.
+        8. Wait for a separate, explicit yes from the user approving that exact
+           preview. If they request any changes, revise the tasks and run a new
+           preview. Never treat silence, a request to preview, or an ambiguous
+           response as approval.
+        9. Only after explicit approval, call create-jira-issues again with the
+           exact same project, sourcePageId, and tasksJson, setting dryRun
+           false and confirmed true. If anything in the preview changes, show
+           the new preview and ask again.
+        10. Report each created issue with its Jira link. Clearly report
+            already-existing and failed items; never claim an issue was created
+            unless the tool result says it was.
 
-        If the user hasn't provided a message when they ask you to create a log
-        ask them to provide one.
+        Keep each batch to at most 25 tasks. If there are more, ask the user to
+        split the work into batches. If a tool returns ok false, explain its
+        error and hint rather than continuing as if it succeeded.
       conversationStarters:
-        - Log a message to Forge logs
+        - Turn this Confluence meeting page into Jira task previews
+        - Read a Confluence meeting page
+        - List Jira projects I can access
+        - Find a Jira user by name or email
       actions:
-        - hello-world-logger
+        - list-jira-projects
+        - get-meeting-notes
+        - find-jira-user
+        - create-jira-issues
   action:
     - key: hello-world-logger
       name: Log a message
@@ -30,14 +69,99 @@ modules:
           required: true
           description: |
             "The message that the user has requested be logged to Forge logs"
+    - key: list-jira-projects
+      name: List Jira projects
+      function: listJiraProjects
+      actionVerb: GET
+      description: >
+        List Jira projects the current user can access. Use this to resolve a
+        project name or key before creating issues.
+      inputs: {}
+    - key: get-meeting-notes
+      name: Get meeting notes
+      function: getMeetingNotes
+      actionVerb: GET
+      description: >
+        Read a Confluence page the current user can access and return its title,
+        clean text, URL, and whether the text was truncated. Accepts a numeric
+        page ID or a Confluence page URL.
+      inputs:
+        pageIdOrUrl:
+          title: Page ID or URL
+          type: string
+          required: true
+          description: The numeric Confluence page ID or its page URL.
+    - key: find-jira-user
+      name: Find Jira user
+      function: findJiraUser
+      actionVerb: GET
+      description: >
+        Search Jira users by name or email and return candidate account IDs.
+        If there are zero or multiple candidates, ask the user to clarify
+        rather than guessing.
+      inputs:
+        query:
+          title: Name or email
+          type: string
+          required: true
+          description: A person's name or email address to search for.
+    - key: create-jira-issues
+      name: Create Jira issues
+      function: createJiraIssues
+      actionVerb: CREATE
+      description: >
+        Validate and preview up to 25 Jira tasks by default. Creation requires
+        dryRun false and confirmed true, and skips tasks already created from
+        the same Confluence page with the same summary. Only set confirmed true
+        after the user approves the exact preview.
+      inputs:
+        projectKey:
+          title: Project key
+          type: string
+          required: true
+          description: Key of the Jira project where the tasks will be created.
+        tasksJson:
+          title: Tasks JSON
+          type: string
+          required: true
+          description: >
+            JSON array of task objects with summary and optional assigneeAccountId,
+            dueDate (YYYY-MM-DD), and sourceQuote fields. Maximum 25 tasks.
+        sourcePageId:
+          title: Source Confluence page ID
+          type: string
+          required: true
+          description: Numeric ID of the Confluence page that produced these tasks.
+        dryRun:
+          title: Dry run
+          type: boolean
+          required: false
+          description: Defaults to true; set false only to create after approval.
+        confirmed:
+          title: User confirmed preview
+          type: boolean
+          required: false
+          description: Set true only after the user explicitly approves the preview.
   rovo:mcp:
     - key: meeting-actions-mcp
       name: Meeting Actions MCP
       tools:
         - hello-world-logger
+        - list-jira-projects
+        - get-meeting-notes
+        - find-jira-user
+        - create-jira-issues
   function:
     - key: messageLogger
       handler: index.messageLogger
+    - key: listJiraProjects
+      handler: jira.listJiraProjects
+    - key: getMeetingNotes
+      handler: confluence.getMeetingNotes
+    - key: findJiraUser
+      handler: jira.findJiraUser
+    - key: createJiraIssues
+      handler: jira.createJiraIssues
 app:
   compatibility:
     jira:
@@ -56,3 +180,9 @@ app:
     memoryMB: 256
     architecture: arm64
   id: ari:cloud:ecosystem::app/973271cb-6256-4c44-ac41-aa7cc920d8a5
+permissions:
+  scopes:
+    - read:jira-work
+    - write:jira-work
+    - read:jira-user
+    - read:page:confluence
